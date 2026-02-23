@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Daily Category Counter (with History)</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 24px; max-width: 1050px; }
+    h1 { margin: 0 0 8px; }
+    h2 { margin: 22px 0 10px; }
+    .muted { color:#666; }
+    .pill { display:inline-block; padding: 4px 10px; border:1px solid #ddd; border-radius: 999px; font-size: 12px; background:#fff; }
+    .top { display:flex; gap:16px; flex-wrap: wrap; align-items: end; margin: 12px 0 16px; }
+    .field { min-width: 220px; }
+    label { display:block; font-size: 12px; color:#555; margin-bottom: 6px; }
+    input, textarea, select { width: 100%; padding: 10px; border-radius: 10px; border: 1px solid #ccc; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 14px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    button { padding: 10px 12px; border-radius: 10px; border: 1px solid #ccc; background: #fafafa; cursor: pointer; }
+    button:active { transform: translateY(1px); }
+    button.danger { border-color: #f2b8b5; }
+    .big { font-size: 20px; font-weight: 700; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    .panel { border: 1px solid #eee; border-radius: 12px; padding: 14px; background:#fff; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 10px; border-bottom: 1px solid #eee; text-align: left; font-size: 14px; }
+    th { font-size: 12px; color:#555; text-transform: uppercase; letter-spacing: .02em; }
+    .twoCols { display:grid; grid-template-columns: 1fr; gap: 12px; }
+    @media (min-width: 920px) { .twoCols { grid-template-columns: 1.05fr .95fr; } }
+    .mini { font-size: 12px; color:#666; }
+    .kpi { display:flex; gap:10px; flex-wrap: wrap; margin: 8px 0 0; }
+    .kpi .pill { background:#fafafa; }
+  </style>
+</head>
+<body>
+  <h1>Daily Category Counter</h1>
+  <p class="muted">
+    Single-user • Auto-resets daily • Keeps history on this device.
+    <span id="todayPill" class="pill"></span>
+  </p>
+
+  <div class="twoCols">
+    <!-- LEFT: Today -->
+    <div class="panel">
+      <h2 style="margin-top:0;">Today</h2>
+
+      <div class="top">
+        <div class="field">
+          <label for="multiplier">Multiplier (default 1)</label>
+          <input id="multiplier" type="number" min="0" step="1" value="1" />
+          <div class="mini" style="margin-top:6px;">Each click adds/subtracts this amount.</div>
+        </div>
+
+        <div class="field" style="flex:1; min-width:280px;">
+          <label for="notes">Notes for today (optional)</label>
+          <input id="notes" type="text" placeholder="e.g., shift, site, anything to remember..." />
+        </div>
+      </div>
+
+      <div id="grid" class="grid"></div>
+
+      <div class="actions">
+        <button id="undoBtn">Undo last</button>
+        <button id="resetBtn" class="danger">Reset today</button>
+        <button id="exportTodayBtn">Export Today (JSON)</button>
+        <button id="copyTodayBtn">Copy Today Summary</button>
+      </div>
+      <div class="mini" style="margin-top:10px;">
+        Tip: If you leave this page open across midnight, it will auto-create a new day automatically.
+      </div>
+    </div>
+
+    <!-- RIGHT: History -->
+    <div class="panel">
+      <h2 style="margin-top:0;">History</h2>
+
+      <div class="top" style="margin-top:6px;">
+        <div class="field">
+          <label for="historyDate">View a date</label>
+          <input id="historyDate" type="date" />
+          <div class="mini" style="margin-top:6px;">Pick a past day to review counts & notes.</div>
+        </div>
+
+        <div class="field">
+          <label for="rangeSelect">Summary range</label>
+          <select id="rangeSelect">
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="all">All time</option>
+          </select>
+          <div class="mini" style="margin-top:6px;">Totals are computed from saved days.</div>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top:0;">
+        <button id="exportAllJsonBtn">Export All (JSON)</button>
+        <button id="exportAllCsvBtn">Export All (CSV)</button>
+        <button id="copyRangeBtn">Copy Range Totals</button>
+        <button id="clearAllBtn" class="danger">Clear ALL history</button>
+      </div>
+
+      <div id="rangeKpis" class="kpi"></div>
+
+      <h3 style="margin:16px 0 8px;">Selected day</h3>
+      <div id="selectedDayBox" class="mini">Pick a date to view details.</div>
+
+      <h3 style="margin:16px 0 8px;">Days list</h3>
+      <div class="mini" style="margin-bottom:8px;">Newest first.</div>
+      <div style="max-height: 300px; overflow:auto; border:1px solid #eee; border-radius:10px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Total</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody id="daysTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const CATEGORIES = ["ROC", "Community", "Drivers house", "Utility", "Spectra", "Others"];
+    const STORE_KEY = "daily_category_counter_v3_history";
+
+    function pad2(n){ return String(n).padStart(2,"0"); }
+    function todayKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+    }
+
+    function isoToDateObj(iso) {
+      const [y,m,d] = iso.split("-").map(Number);
+      return new Date(y, m-1, d);
+    }
+
+    function dateObjToIsoLocal(d) {
+      return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+    }
+
+    function freshDay(dateStr) {
+      return {
+        date: dateStr,
+        counts: Object.fromEntries(CATEGORIES.map(c => [c, 0])),
+        history: [],
+        notes: "",
+        multiplier: 1
+      };
+    }
+
+    // ---------- Store shape ----------
+    // {
+    //   currentDate: "YYYY-MM-DD",
+    //   currentDay: {...day},
+    //   days: { "YYYY-MM-DD": {...dayWithoutBeingCurrentMaybe} }
+    // }
+    function loadStore() {
+      const raw = localStorage.getItem(STORE_KEY);
+      const t = todayKey();
+
+      if (!raw) {
+        const day = freshDay(t);
+        return { currentDate: t, currentDay: day, days: { [t]: day } };
+      }
+
+      try {
+        const s = JSON.parse(raw) || {};
+        if (!s.days || typeof s.days !== "object") s.days = {};
+
+        // Ensure today's day exists
+        if (!s.days[t]) s.days[t] = freshDay(t);
+
+        // Ensure categories exist in all saved days
+        for (const [dkey, day] of Object.entries(s.days)) {
+          if (!day.counts) day.counts = {};
+          CATEGORIES.forEach(c => { if (day.counts[c] == null) day.counts[c] = 0; });
+          if (!Array.isArray(day.history)) day.history = [];
+          if (typeof day.notes !== "string") day.notes = "";
+          if (typeof day.multiplier !== "number") day.multiplier = 1;
+          day.date = dkey;
+        }
+
+        // Auto-rollover: if currentDate != today, switch currentDay to today's stored day
+        s.currentDate = t;
+        s.currentDay = s.days[t];
+
+        return s;
+      } catch {
+        const day = freshDay(t);
+        return { currentDate: t, currentDay: day, days: { [t]: day } };
+      }
+    }
+
+    function saveStore() {
+      // Keep the invariant: store.currentDay references store.days[currentDate]
+      store.days[store.currentDate] = store.currentDay;
+      localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    }
+
+    function clampNonNeg(n) { return Math.max(0, n); }
+
+    function getMultiplier() {
+      const el = document.getElementById("multiplier");
+      const val = Number(el.value);
+      if (!Number.isFinite(val) || val < 0) return 1;
+      return Math.round(val);
+    }
+
+    function dayTotal(day) {
+      return CATEGORIES.reduce((sum, c) => sum + (Number(day.counts?.[c]) || 0), 0);
+    }
+
+    function renderToday() {
+      document.getElementById("todayPill").textContent = `Today: ${store.currentDate}`;
+
+      const day = store.currentDay;
+      document.getElementById("multiplier").value = day.multiplier ?? 1;
+      document.getElementById("notes").value = day.notes || "";
+
+      const grid = document.getElementById("grid");
+      grid.innerHTML = "";
+
+      CATEGORIES.forEach(cat => {
+        const card = document.createElement("div");
+        card.className = "card";
+
+        const row1 = document.createElement("div");
+        row1.className = "row";
+
+        const name = document.createElement("div");
+        name.textContent = cat;
+
+        const count = document.createElement("div");
+        count.className = "big";
+        count.textContent = day.counts[cat] ?? 0;
+
+        row1.appendChild(name);
+        row1.appendChild(count);
+
+        const row2 = document.createElement("div");
+        row2.className = "row";
+        row2.style.marginTop = "10px";
+
+        const incBtn = document.createElement("button");
+        incBtn.textContent = `+ Add`;
+        incBtn.onclick = () => applyDelta(cat, +getMultiplier());
+
+        const decBtn = document.createElement("button");
+        decBtn.textContent = `- Subtract`;
+        decBtn.onclick = () => applyDelta(cat, -getMultiplier());
+
+        row2.appendChild(incBtn);
+        row2.appendChild(decBtn);
+
+        card.appendChild(row1);
+        card.appendChild(row2);
+        grid.appendChild(card);
+      });
+
+      document.getElementById("undoBtn").disabled = day.history.length === 0;
+    }
+
+    function applyDelta(cat, delta) {
+      if (!delta) return;
+      const day = store.currentDay;
+
+      const before = day.counts[cat] ?? 0;
+      const after = clampNonNeg(before + delta);
+      const applied = after - before; // in case clamped at 0
+
+      if (applied === 0) return;
+
+      day.counts[cat] = after;
+      day.history.push({
+        ts: new Date().toISOString(),
+        cat,
+        delta: applied,
+        multiplierAtClick: getMultiplier()
+      });
+
+      day.multiplier = getMultiplier(); // persist current multiplier
+      store.days[store.currentDate] = day;
+      saveStore();
+      renderAll();
+    }
+
+    function undo() {
+      const day = store.currentDay;
+      const last = day.history.pop();
+      if (!last) return;
+
+      const current = day.counts[last.cat] ?? 0;
+      day.counts[last.cat] = clampNonNeg(current - last.delta);
+
+      saveStore();
+      renderAll();
+    }
+
+    function resetToday() {
+      if (!confirm("Reset all counts for today?")) return;
+      store.currentDay = freshDay(store.currentDate);
+      store.days[store.currentDate] = store.currentDay;
+      saveStore();
+      renderAll();
+    }
+
+    function exportBlob(filename, mime, text) {
+      const blob = new Blob([text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function exportTodayJson() {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        day: store.currentDay
+      };
+      exportBlob(`category-counts-${store.currentDate}.json`, "application/json", JSON.stringify(payload, null, 2));
+    }
+
+    function copyTodaySummary() {
+      const day = store.currentDay;
+      const lines = CATEGORIES.map(c => `${c}: ${day.counts[c] ?? 0}`);
+      const text =
+        `Date: ${day.date}\n` +
+        lines.join("\n") +
+        `\nTotal: ${dayTotal(day)}` +
+        (day.notes ? `\n\nNotes: ${day.notes}` : "");
+      navigator.clipboard.writeText(text).then(() => alert("Copied!"));
+    }
+
+    function exportAllJson() {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        days: store.days
+      };
+      exportBlob(`category-counts-all.json`, "application/json", JSON.stringify(payload, null, 2));
+    }
+
+    function csvEscape(v) {
+      const s = String(v ?? "");
+      if (/[",\n]/.test(s)) return `"${s.replaceAll('"', '""')}"`;
+      return s;
+    }
+
+    function exportAllCsv() {
+      // Columns: date, each category, total, notes
+      const dates = Object.keys(store.days).sort(); // oldest -> newest
+      const header = ["date", ...CATEGORIES, "total", "notes"];
+      const rows = [header.join(",")];
+
+      for (const d of dates) {
+        const day = store.days[d];
+        const total = dayTotal(day);
+        const row = [
+          d,
+          ...CATEGORIES.map(c => Number(day.counts?.[c]) || 0),
+          total,
+          day.notes || ""
+        ].map(csvEscape).join(",");
+        rows.push(row);
+      }
+
+      exportBlob(`category-counts-all.csv`, "text/csv;charset=utf-8", rows.join("\n"));
+    }
+
+    function clearAllHistory() {
+      if (!confirm("This will delete ALL saved history on this device. Continue?")) return;
+      localStorage.removeItem(STORE_KEY);
+      store = loadStore();
+      renderAll();
+    }
+
+    function getRangeDays(rangeValue) {
+      const allDates = Object.keys(store.days).sort(); // oldest -> newest
+      if (rangeValue === "all") return allDates;
+
+      const n = Number(rangeValue);
+      if (!Number.isFinite(n) || n <= 0) return allDates;
+
+      // take last n dates (based on actual date keys)
+      return allDates.slice(-n);
+    }
+
+    function rangeTotals(dateKeys) {
+      const totals = Object.fromEntries(CATEGORIES.map(c => [c, 0]));
+      let totalAll = 0;
+
+      for (const d of dateKeys) {
+        const day = store.days[d];
+        for (const c of CATEGORIES) {
+          const v = Number(day.counts?.[c]) || 0;
+          totals[c] += v;
+          totalAll += v;
+        }
+      }
+      return { totals, totalAll };
+    }
+
+    function renderRangeKpis() {
+      const range = document.getElementById("rangeSelect").value;
+      const keys = getRangeDays(range);
+      const { totals, totalAll } = rangeTotals(keys);
+
+      const box = document.getElementById("rangeKpis");
+      box.innerHTML = "";
+
+      const label = document.createElement("span");
+      label.className = "pill";
+      label.textContent = `Days: ${keys.length}`;
+      box.appendChild(label);
+
+      const totalPill = document.createElement("span");
+      totalPill.className = "pill";
+      totalPill.textContent = `Total: ${totalAll}`;
+      box.appendChild(totalPill);
+
+      // show top 2 categories in range (optional but useful)
+      const sorted = Object.entries(totals).sort((a,b) => b[1]-a[1]);
+      for (const [cat, val] of sorted.slice(0, 2)) {
+        const p = document.createElement("span");
+        p.className = "pill";
+        p.textContent = `${cat}: ${val}`;
+        box.appendChild(p);
+      }
+    }
+
+    function copyRangeTotals() {
+      const range = document.getElementById("rangeSelect").value;
+      const keys = getRangeDays(range);
+      const { totals, totalAll } = rangeTotals(keys);
+
+      const title = (range === "all") ? "All time" : `Last ${range} days`;
+      const lines = CATEGORIES.map(c => `${c}: ${totals[c]}`);
+      const text = `${title}\nDays: ${keys.length}\n` + lines.join("\n") + `\nTotal: ${totalAll}`;
+      navigator.clipboard.writeText(text).then(() => alert("Copied!"));
+    }
+
+    function renderDaysTable() {
+      const tbody = document.getElementById("daysTableBody");
+      tbody.innerHTML = "";
+
+      const dates = Object.keys(store.days).sort().reverse(); // newest first
+      for (const d of dates) {
+        const day = store.days[d];
+        const tr = document.createElement("tr");
+        tr.style.cursor = "pointer";
+        tr.title = "Click to view this day";
+        tr.onclick = () => {
+          document.getElementById("historyDate").value = d;
+          renderSelectedDay();
+        };
+
+        const tdDate = document.createElement("td");
+        tdDate.textContent = d;
+
+        const tdTotal = document.createElement("td");
+        tdTotal.textContent = dayTotal(day);
+
+        const tdNotes = document.createElement("td");
+        tdNotes.textContent = (day.notes || "").slice(0, 80);
+
+        tr.appendChild(tdDate);
+        tr.appendChild(tdTotal);
+        tr.appendChild(tdNotes);
+
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderSelectedDay() {
+      const dateInput = document.getElementById("historyDate").value;
+      const box = document.getElementById("selectedDayBox");
+
+      if (!dateInput) {
+        box.textContent = "Pick a date to view details.";
+        return;
+      }
+
+      const day = store.days[dateInput];
+      if (!day) {
+        box.innerHTML = `No data saved for <b>${dateInput}</b>.`;
+        return;
+      }
+
+      const lines = CATEGORIES.map(c => `${c}: <b>${day.counts?.[c] ?? 0}</b>`).join(" • ");
+      box.innerHTML =
+        `<div><span class="pill">${dateInput}</span> <span class="pill">Total: ${dayTotal(day)}</span></div>` +
+        `<div style="margin-top:8px;">${lines}</div>` +
+        `<div style="margin-top:8px;"><b>Notes:</b> ${day.notes ? day.notes : "<span class='muted'>—</span>"}</div>`;
+    }
+
+    function renderAll() {
+      renderToday();
+      renderRangeKpis();
+      renderDaysTable();
+      renderSelectedDay();
+    }
+
+    // Boot
+    let store = loadStore();
+
+    // Wire: Today panel
+    document.getElementById("undoBtn").onclick = undo;
+    document.getElementById("resetBtn").onclick = resetToday;
+    document.getElementById("exportTodayBtn").onclick = exportTodayJson;
+    document.getElementById("copyTodayBtn").onclick = copyTodaySummary;
+
+    document.getElementById("notes").addEventListener("input", (e) => {
+      store.currentDay.notes = e.target.value;
+      saveStore();
+      renderDaysTable(); // update table preview
+      renderSelectedDay();
+    });
+
+    document.getElementById("multiplier").addEventListener("input", () => {
+      store.currentDay.multiplier = getMultiplier();
+      saveStore();
+    });
+
+    // Wire: History panel
+    document.getElementById("historyDate").addEventListener("input", renderSelectedDay);
+    document.getElementById("rangeSelect").addEventListener("change", renderRangeKpis);
+
+    document.getElementById("exportAllJsonBtn").onclick = exportAllJson;
+    document.getElementById("exportAllCsvBtn").onclick = exportAllCsv;
+    document.getElementById("copyRangeBtn").onclick = copyRangeTotals;
+    document.getElementById("clearAllBtn").onclick = clearAllHistory;
+
+    // Set default historyDate = today
+    document.getElementById("historyDate").value = store.currentDate;
+
+    renderAll();
+
+    // If tab stays open across midnight: roll to new day every minute
+    setInterval(() => {
+      const t = todayKey();
+      if (store.currentDate !== t) {
+        // Switch current to today's day (create if needed)
+        store.currentDate = t;
+        if (!store.days[t]) store.days[t] = freshDay(t);
+        store.currentDay = store.days[t];
+        saveStore();
+
+        // Update date controls
+        document.getElementById("historyDate").value = t;
+        renderAll();
+      }
+    }, 60_000);
+  </script>
+</body>
+</html>
